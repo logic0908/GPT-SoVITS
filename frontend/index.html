@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>文本提示词歌声风格转换</title>
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/element-plus@2.7.2/dist/index.css"
+    />
+    <script src="https://cdn.jsdelivr.net/npm/vue@3.4.27/dist/vue.global.prod.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/element-plus@2.7.2/dist/index.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/wavesurfer.js@7"></script>
+    <style>
+      body {
+        font-family: "Segoe UI", sans-serif;
+        margin: 0;
+        background: #f6f7fb;
+        color: #1f1f1f;
+      }
+      .container {
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 32px 20px 60px;
+      }
+      .header {
+        margin-bottom: 24px;
+      }
+      .card {
+        background: #fff;
+        border-radius: 16px;
+        padding: 24px;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.08);
+        margin-bottom: 20px;
+      }
+      .waveform {
+        height: 120px;
+        background: #f0f2f5;
+        border-radius: 12px;
+        margin-top: 12px;
+      }
+      .tags {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .tag-button {
+        border-radius: 999px;
+        padding: 6px 14px;
+        border: 1px solid #dcdfe6;
+        background: #fff;
+        cursor: pointer;
+      }
+      .actions {
+        display: flex;
+        gap: 16px;
+        align-items: center;
+        margin-top: 16px;
+      }
+      .status {
+        color: #409eff;
+        font-weight: 600;
+      }
+      .result-actions {
+        display: flex;
+        gap: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app" class="container">
+      <div class="header">
+        <h1>文本提示词控制的歌声风格转换</h1>
+        <p>
+          上传清唱音频并输入风格描述，系统将转换为指定风格的歌声并提供试听与下载。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>上传音频</h2>
+        <el-upload
+          drag
+          :auto-upload="false"
+          accept=".wav,.mp3,.flac"
+          :on-change="handleFileChange"
+          :limit="1"
+        >
+          <el-icon><upload-filled /></el-icon>
+          <div class="el-upload__text">拖拽文件到此处，或点击上传</div>
+          <template #tip>
+            <div class="el-upload__tip">支持 wav / mp3 / flac</div>
+          </template>
+        </el-upload>
+        <div id="input-wave" class="waveform"></div>
+        <el-button :disabled="!audioReady" @click="toggleInputPlay">
+          {{ inputPlaying ? '暂停播放' : '播放试听' }}
+        </el-button>
+      </div>
+
+      <div class="card">
+        <h2>风格提示词</h2>
+        <el-input
+          v-model="prompt"
+          type="textarea"
+          :rows="3"
+          placeholder="如：充满力量的动漫OP男声"
+        />
+        <div class="tags">
+          <button
+            v-for="tag in presetTags"
+            :key="tag"
+            class="tag-button"
+            @click="applyTag(tag)"
+          >
+            {{ tag }}
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>控制与转换</h2>
+        <p>风格强度：{{ strength.toFixed(2) }}</p>
+        <el-slider v-model="strength" :min="0" :max="1" :step="0.05" />
+        <div class="actions">
+          <el-button type="primary" :loading="loading" @click="startConversion">
+            开始转换
+          </el-button>
+          <span v-if="statusMessage" class="status">{{ statusMessage }}</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>转换结果</h2>
+        <div id="output-wave" class="waveform"></div>
+        <div class="result-actions">
+          <el-button :disabled="!outputReady" @click="toggleOutputPlay">
+            {{ outputPlaying ? '暂停播放' : '播放结果' }}
+          </el-button>
+          <el-button :disabled="!outputReady" @click="downloadResult">
+            下载音频
+          </el-button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const { createApp, ref, onMounted } = Vue
+
+      createApp({
+        setup() {
+          const prompt = ref('')
+          const strength = ref(0.7)
+          const presetTags = [
+            '古风',
+            '摇滚',
+            'R&B',
+            '治愈',
+            '清澈少年音',
+            '爵士女声',
+          ]
+          const loading = ref(false)
+          const statusMessage = ref('')
+          const audioReady = ref(false)
+          const outputReady = ref(false)
+          const inputPlaying = ref(false)
+          const outputPlaying = ref(false)
+          const taskId = ref('')
+          const outputUrl = ref('')
+          let inputWave = null
+          let outputWave = null
+
+          const applyTag = (tag) => {
+            prompt.value = prompt.value ? `${prompt.value} ${tag}` : tag
+          }
+
+          const handleFileChange = async (file) => {
+            if (!file?.raw) return
+            statusMessage.value = '上传中...'
+            const formData = new FormData()
+            formData.append('file', file.raw)
+            const response = await fetch('/api/upload', {
+              method: 'POST',
+              body: formData,
+            })
+            const data = await response.json()
+            taskId.value = data.task_id
+            statusMessage.value = '已分离人声，可开始转换'
+            audioReady.value = true
+            loadWaveform(inputWave, data.vocals_url)
+          }
+
+          const startConversion = async () => {
+            if (!taskId.value) {
+              statusMessage.value = '请先上传音频'
+              return
+            }
+            loading.value = true
+            statusMessage.value = '转换中...'
+            const formData = new FormData()
+            formData.append('task_id', taskId.value)
+            formData.append('prompt', prompt.value)
+            formData.append('strength', strength.value)
+            const response = await fetch('/api/convert', {
+              method: 'POST',
+              body: formData,
+            })
+            const data = await response.json()
+            outputUrl.value = data.output_url
+            outputReady.value = true
+            loadWaveform(outputWave, data.output_url)
+            statusMessage.value = '转换完成'
+            loading.value = false
+          }
+
+          const loadWaveform = (wave, url) => {
+            if (wave) {
+              wave.load(url)
+            }
+          }
+
+          const toggleInputPlay = () => {
+            if (!inputWave) return
+            inputWave.playPause()
+            inputPlaying.value = inputWave.isPlaying()
+          }
+
+          const toggleOutputPlay = () => {
+            if (!outputWave) return
+            outputWave.playPause()
+            outputPlaying.value = outputWave.isPlaying()
+          }
+
+          const downloadResult = () => {
+            if (!outputUrl.value) return
+            const link = document.createElement('a')
+            link.href = outputUrl.value
+            link.download = 'converted.wav'
+            link.click()
+          }
+
+          onMounted(() => {
+            inputWave = WaveSurfer.create({
+              container: '#input-wave',
+              waveColor: '#a5b4fc',
+              progressColor: '#6366f1',
+              height: 120,
+            })
+            outputWave = WaveSurfer.create({
+              container: '#output-wave',
+              waveColor: '#fca5a5',
+              progressColor: '#ef4444',
+              height: 120,
+            })
+            inputWave.on('finish', () => {
+              inputPlaying.value = false
+            })
+            outputWave.on('finish', () => {
+              outputPlaying.value = false
+            })
+          })
+
+          return {
+            prompt,
+            strength,
+            presetTags,
+            loading,
+            statusMessage,
+            audioReady,
+            outputReady,
+            inputPlaying,
+            outputPlaying,
+            handleFileChange,
+            startConversion,
+            toggleInputPlay,
+            toggleOutputPlay,
+            downloadResult,
+            applyTag,
+          }
+        },
+      }).use(ElementPlus).mount('#app')
+    </script>
+  </body>
+</html>
